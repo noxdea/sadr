@@ -153,13 +153,15 @@ module Sadr
       stored = Document.new(uri: uri.freeze, language_id: language_id.freeze,
         version: document.version, text: text.freeze)
       @document_lock.synchronize do
-        send_open = @lock.synchronize do
+        reopened, send_open = @lock.synchronize do
           ensure_running!
+          reopened = @documents.key?(stored.uri)
           @documents[stored.uri] = stored
           @diagnostics.delete(stored.uri)
           @semantic.delete(stored.uri)
-          open_close?
+          [reopened, open_close?]
         end
+        notify("textDocument/didClose", {textDocument: {uri: stored.uri}}) if send_open && reopened
         notify_open(stored) if send_open
       end
       stored.uri
@@ -180,12 +182,8 @@ module Sadr
           wire_changes = changes.map do |change|
             change_text = validate_change(change)
             if change.range
-              index = DocumentIndex.new(text)
-              first = Protocol.offset(index, change.range.start)
-              last = Protocol.offset(index, change.range.end)
-              raise Error, "invalid content change range" if last < first
-
-              text = text.byteslice(0, first) + change_text + text.byteslice(last, text.bytesize - last)
+              replaced = DocumentSync.byte_range(text, change.range)
+              text = text.byteslice(0, replaced.begin) + change_text + text.byteslice(replaced.end, text.bytesize - replaced.end)
               {range: Protocol.range_hash(change.range), text: change_text}
             else
               text = change_text
