@@ -40,7 +40,8 @@ module Sadr
       "diagnostic" => :diagnostic
     }.freeze
     RESPONSE_ITEM_LIMIT = 10_000
-    private_constant :RESPONSE_ITEM_LIMIT
+    STABLE_SECONDS = 180
+    private_constant :RESPONSE_ITEM_LIMIT, :STABLE_SECONDS
 
     attr_reader :capabilities, :transport, :diagnostics, :state, :errors, :server_info, :position_encoding
 
@@ -77,6 +78,7 @@ module Sadr
         raise Error, "language server closed during initialization" unless @state == :starting
 
         @state = :running
+        @running_since = monotonic_time
       end
       @capabilities
     end
@@ -94,8 +96,8 @@ module Sadr
             locked = @document_lock.try_lock
             next unless locked
 
-            send_request("shutdown", {}, nil, state: :running, epoch: stop_epoch, transport: transport, allow_closing: true).await(timeout: 2)
-            send_notification("exit", {}, state: :running, epoch: stop_epoch, transport: transport, allow_closing: true) if transport&.alive?
+            send_request("shutdown", nil, nil, state: :running, epoch: stop_epoch, transport: transport, allow_closing: true).await(timeout: 2)
+            send_notification("exit", nil, state: :running, epoch: stop_epoch, transport: transport, allow_closing: true) if transport&.alive?
           rescue Error
             nil
           ensure
@@ -358,6 +360,10 @@ module Sadr
         @semantic[uri] = [result["resultId"], data]
         tokens
       end
+    rescue Error
+      # A server may have discarded the previous result; the next call must ask for full tokens.
+      @lock.synchronize { @semantic.delete(uri) if previous && @semantic[uri].equal?(previous) }
+      raise
     end
 
     def workspace_symbols(query)
@@ -392,6 +398,8 @@ module Sadr
 
     private
 
+    def monotonic_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
     def finish_thread(thread)
       return if thread == Thread.current || thread.join(1)
 
@@ -410,7 +418,7 @@ module Sadr
       end
       raise Error, "language server is not connected" unless target&.alive?
 
-      target.write(jsonrpc: "2.0", id: id, method: method.to_s, params: params)
+      target.write({jsonrpc: "2.0", id: id, method: method.to_s, params: params}.compact)
       future
     rescue StandardError => error
       @lock.synchronize { @pending.delete(id) }
@@ -418,8 +426,8 @@ module Sadr
       future
     end
 
-    def checked_request(method, params, kind, within: nil, **options)
-      send_request(method, params, ->(value) { validate_response(kind, value, within: within) }, **options)
+    def checked_request(method, params, kind, **options)
+      send_request(method, params, ->(value) { validate_response(kind, value) }, **options)
     end
 
     def send_notification(method, params, state: :running, epoch: nil, transport: nil, allow_closing: false)
@@ -428,7 +436,7 @@ module Sadr
       end
       raise Error, "language server is not connected" unless target&.alive?
 
-      target.write(jsonrpc: "2.0", method: method.to_s, params: params)
+      target.write({jsonrpc: "2.0", method: method.to_s, params: params}.compact)
     end
 
     def connected_transport(state:, epoch:, transport:, allow_closing:)
@@ -448,7 +456,10 @@ module Sadr
         end
         raise Error, "language server is already started" if %i[starting restarting running].include?(@state)
 
-        @closing = false if state == :starting
+        if state == :starting
+          @closing = false
+          @restarts = 0
+        end
         @state = state
         @epoch += 1
         @semantic.clear
@@ -524,7 +535,7 @@ module Sadr
       future&.fulfill(error: error)
     end
 
-    def validate_response(kind, value, within: nil)
+    def validate_response(kind, value)
       case kind
       when :initialize
         valid = value.is_a?(Hash) && value["capabilities"].is_a?(Hash)
@@ -550,7 +561,7 @@ module Sadr
           value.all? { |call| valid_incoming_call?(call) })
       when :outgoing_calls
         valid = value.nil? || (value.is_a?(Array) && value.length <= RESPONSE_ITEM_LIMIT &&
-          value.all? { |call| valid_outgoing_call?(call, within: within) })
+          value.all? { |call| valid_outgoing_call?(call) })
       when :linked_editing_ranges
         valid = valid_linked_editing_ranges?(value)
       when :completion
@@ -825,18 +836,18 @@ module Sadr
     def valid_incoming_call?(call)
       return false unless call.is_a?(Hash) && valid_hierarchy_item?(call["from"])
 
-      valid_ranges?(call["fromRanges"], within: call["from"]["range"])
+      valid_ranges?(call["fromRanges"])
     end
 
-    def valid_outgoing_call?(call, within: nil)
-      call.is_a?(Hash) && valid_hierarchy_item?(call["to"]) && valid_ranges?(call["fromRanges"], within: within)
+    def valid_outgoing_call?(call)
+      call.is_a?(Hash) && valid_hierarchy_item?(call["to"]) && valid_ranges?(call["fromRanges"])
     end
 
-    def valid_ranges?(values, within: nil)
+    def valid_ranges?(values)
       return false unless values.is_a?(Array) && values.length <= RESPONSE_ITEM_LIMIT
 
-      ranges = values.map { |range| Protocol.range_value(range) }
-      !within || ranges.all? { |range| range_contains_range?(within, range) }
+      values.each { |range| Protocol.range_value(range) }
+      true
     rescue Error, KeyError
       false
     end
@@ -1090,7 +1101,7 @@ module Sadr
       item = json_snapshot(item, "hierarchy item must be JSON")
       raise Error, "invalid hierarchy item" unless valid_hierarchy_item?(item)
 
-      checked_request(method, {item: item}, kind, within: item["range"])
+      checked_request(method, {item: item}, kind)
     end
 
     def resolve(method, value, kind)
@@ -1173,6 +1184,7 @@ module Sadr
         next unless epoch == @epoch
 
         running = @state == :running && !@closing
+        @restarts = 0 if running && monotonic_time - @running_since >= STABLE_SECONDS
         @state = :failed unless @closing
         values = @pending.values
         @pending.clear
@@ -1244,7 +1256,7 @@ module Sadr
 
         [true, items.map do |item|
           section = item["section"]
-          section && configuration.is_a?(Hash) ? configuration.dig(*section.split(".")) : (configuration unless section)
+          section.to_s.split(".").reduce(configuration) { |value, key| value[key] if value.is_a?(Hash) }
         end]
       when "workspace/workspaceFolders"
         [true, [{uri: Protocol.uri(@root), name: File.basename(@root)}]]
@@ -1321,6 +1333,7 @@ module Sadr
               if @closing || @state != :restarting || @epoch != connected_epoch
                 raise Error, "language server restart was cancelled"
               end
+              @running_since = monotonic_time
               @state = :running
             end
           end

@@ -813,4 +813,87 @@ class ClientTest < Minitest::Test
       assert_raises(Sadr::Error) { client.change(uri, 1, [Object.new]) }
     end
   end
+
+  def test_shutdown_and_exit_omit_parameters
+    server = Sadr::Testing::FakeServer.new
+    client = Sadr::Testing::FakeClient.new(server: server)
+    client.start
+    client.stop
+
+    lifecycle = server.messages.last(2)
+    assert_equal %w[shutdown exit], lifecycle.map { |message| message["method"] }
+    refute lifecycle.any? { |message| message.key?("params") }
+  end
+
+  def test_configuration_sections_below_a_scalar_are_null
+    with_client(configuration: {"ruby" => "x", "a" => {"b" => 1}}) do |client|
+      items = [{section: "ruby.lint"}, {section: "a.b"}, {section: "missing.x"}, {}]
+      client.request("server_request", method: "workspace/configuration", params: {items: items}).await
+      reply = probe(client).find { |message| message["id"] == "server-1" }
+
+      assert_equal [nil, 1, nil, {"ruby" => "x", "a" => {"b" => 1}}], reply["result"]
+    end
+  end
+
+  def test_a_rejected_semantic_delta_falls_back_to_full_tokens
+    requests = []
+    server = Sadr::Testing::FakeServer.new(
+      capabilities: {"textDocumentSync" => 1, "semanticTokensProvider" => {
+        "legend" => {"tokenTypes" => ["variable"], "tokenModifiers" => []}, "full" => {"delta" => true}
+      }},
+      responses: {
+        "textDocument/semanticTokens/full" => lambda { |*|
+          requests << :full
+          {"resultId" => "1", "data" => [0, 0, 1, 0, 0]}
+        },
+        "textDocument/semanticTokens/full/delta" => lambda { |*|
+          requests << :delta
+          {"edits" => [{"start" => 99, "deleteCount" => 1}]}
+        }
+      }
+    )
+    client = Sadr::Testing::FakeClient.new(server: server)
+    client.start
+    uri = client.open(document)
+    client.semantic_tokens(uri, version: 0)
+
+    assert_raises(Sadr::Error) { client.semantic_tokens(uri, version: 0) }
+    assert_equal 1, client.semantic_tokens(uri, version: 0).length
+    assert_equal %i[full delta full], requests
+  ensure
+    client&.stop
+  end
+
+  def test_selection_ranges_nested_past_the_json_default_are_read
+    range = {"start" => {"line" => 0, "character" => 0}, "end" => {"line" => 0, "character" => 1}}
+    selection = {"range" => range}
+    150.times { selection = {"range" => range, "parent" => selection} }
+    body = JSON.generate({jsonrpc: "2.0", id: 1, result: [selection]}, max_nesting: 0)
+    message = Sadr::Transport.read_message(StringIO.new("Content-Length: #{body.bytesize}\r\n\r\n#{body}"))
+    client = Sadr::Testing::FakeClient.new(server: Sadr::Testing::FakeServer.new(
+      responses: {"textDocument/selectionRange" => message["result"]}
+    ))
+    client.start
+
+    assert_equal [selection], client.selection_range(document.uri, [Sadr::Position.new(line: 0, character: 0)]).await
+  ensure
+    client&.stop
+  end
+
+  def test_restart_budget_is_renewed_by_an_explicit_start_and_by_stable_uptime
+    client = Sadr::Client.new(command: Sadr::Testing::FakeServer.command)
+    client.instance_variable_set(:@restarts, 3)
+    client.start(timeout: 5)
+    first = client.transport
+    client.request("crash")
+    wait_until(timeout: 10) { client.running? && !client.transport.equal?(first) }
+
+    second = client.transport
+    client.instance_variable_set(:@restarts, 3)
+    client.instance_variable_set(:@running_since, Process.clock_gettime(Process::CLOCK_MONOTONIC) - 180)
+    client.request("crash")
+    wait_until(timeout: 10) { client.running? && !client.transport.equal?(second) }
+  ensure
+    client&.stop
+  end
 end

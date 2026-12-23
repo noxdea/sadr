@@ -4,7 +4,9 @@ module Sadr
   class Transport
     MAX_MESSAGE = 32 << 20
     MAX_TRY_FRAME = 512
-    private_constant :MAX_TRY_FRAME
+    # Selection ranges nest one level per syntax node, so JSON's default of 100 is too low.
+    MAX_NESTING = 1_024
+    private_constant :MAX_TRY_FRAME, :MAX_NESTING
 
     attr_reader :stderr_lines, :pid
 
@@ -76,7 +78,7 @@ module Sadr
       body.force_encoding(Encoding::UTF_8)
       raise Error, "invalid LSP UTF-8 body" unless body.valid_encoding?
 
-      validate_message(JSON.parse(body))
+      validate_message(JSON.parse(body, max_nesting: MAX_NESTING))
     rescue JSON::ParserError => error
       raise Error, "invalid LSP JSON: #{error.message.byteslice(0, 256)}"
     end
@@ -176,7 +178,7 @@ module Sadr
       normalized = message.transform_keys(&:to_s)
       normalized["error"] = normalized["error"].transform_keys(&:to_s) if normalized["error"].is_a?(Hash)
       self.class.validate_message(normalized)
-      body = JSON.generate(message).b
+      body = JSON.generate(message, max_nesting: MAX_NESTING).b
       raise Error, "oversized LSP message" unless body.bytesize.between?(1, MAX_MESSAGE)
 
       "Content-Length: #{body.bytesize}\r\n\r\n".b + body

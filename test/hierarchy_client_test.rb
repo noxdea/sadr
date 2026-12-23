@@ -96,12 +96,11 @@ class HierarchyClientTest < Minitest::Test
 
   def test_followup_responses_reject_malformed_items_ranges_and_data
     invalid_item = item(selectionRange: RANGE.merge("start" => {"line" => 0, "character" => 0}))
-    outside = {"start" => {"line" => 0, "character" => 0}, "end" => {"line" => 0, "character" => 1}}
-    after_caller = {"start" => {"line" => 4, "character" => 0}, "end" => {"line" => 4, "character" => 1}}
+    reversed = {"start" => {"line" => 4, "character" => 1}, "end" => {"line" => 4, "character" => 0}}
     responses = {
       "documentLink/resolve" => link(target: "not a URI"),
-      "callHierarchy/incomingCalls" => [{"from" => item, "fromRanges" => [outside]}],
-      "callHierarchy/outgoingCalls" => [{"to" => item, "fromRanges" => [after_caller]}],
+      "callHierarchy/incomingCalls" => [{"from" => item, "fromRanges" => [reversed]}],
+      "callHierarchy/outgoingCalls" => [{"to" => item, "fromRanges" => [{}]}],
       "typeHierarchy/supertypes" => [invalid_item],
       "typeHierarchy/subtypes" => [item(data: 0x80000000)]
     }
@@ -177,6 +176,20 @@ class HierarchyClientTest < Minitest::Test
     assert_raises(Sadr::Error) { pending.await }
     assert server.messages.any? { |message| message["method"] == "$/cancelRequest" }
     assert client.running?
+  ensure
+    client&.stop
+  end
+
+  # clangd reports only the caller's name as its range, so call sites lie outside it.
+  def test_call_ranges_may_lie_outside_the_reported_item_range
+    call_site = {"start" => {"line" => 40, "character" => 0}, "end" => {"line" => 40, "character" => 1}}
+    client, = client_for(
+      "callHierarchy/incomingCalls" => [{"from" => item, "fromRanges" => [call_site]}],
+      "callHierarchy/outgoingCalls" => [{"to" => item, "fromRanges" => [call_site]}]
+    )
+
+    assert_equal [call_site], client.call_hierarchy_incoming_calls(item).await.first["fromRanges"]
+    assert_equal [call_site], client.call_hierarchy_outgoing_calls(item).await.first["fromRanges"]
   ensure
     client&.stop
   end

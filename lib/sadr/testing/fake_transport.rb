@@ -73,7 +73,7 @@ module Sadr
       def wire(message)
         value = frame(message)
         body_start = value.index("\r\n\r\n") + 4
-        [JSON.parse(value.byteslice(body_start, value.bytesize - body_start)), value.bytesize]
+        [JSON.parse(value.byteslice(body_start, value.bytesize - body_start), max_nesting: MAX_NESTING), value.bytesize]
       rescue JSON::ParserError => error
         raise Error, "invalid LSP JSON: #{error.message.byteslice(0, 256)}"
       end
