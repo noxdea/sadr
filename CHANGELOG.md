@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.1 - 2026-12-24
 
 - Add declaration, on-type formatting, and inlay hint resolution requests
 - Track capabilities registered by the server and match changed files against its watchers
