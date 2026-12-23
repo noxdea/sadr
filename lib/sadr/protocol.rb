@@ -35,12 +35,29 @@ module Sadr
 
     def offset(index, position)
       point = position_value(position)
-      start = index.line_start(point.line)
+      start = begin
+        index.line_start(point.line)
+      rescue IndexError, RangeError
+        return end_offset(index, point.line)
+      end
       finish = start + index.line(point.line).bytesize
       units = index.utf16_offset_at(finish) - index.utf16_offset_at(start)
       index.offset_at_utf16(index.utf16_offset_at(start) + [point.character, units].min)
     rescue NoMethodError => error
       raise Error, "invalid text index: #{error.message}"
+    end
+
+    # LSP clamps a line past the end; servers use one to mean "the whole document".
+    def end_offset(index, outside)
+      row = (0...outside).bsearch do |candidate|
+        index.line_start(candidate + 1)
+        false
+      rescue IndexError, RangeError
+        true
+      end
+      raise Error, "invalid text index: no first line" unless row
+
+      index.line_start(row) + index.line(row).bytesize
     end
 
     def range(index, byte_range)
@@ -74,6 +91,7 @@ module Sadr
         inserted = fetch(edit, "data", [])
         raise Error, "invalid semantic token delta" unless valid && inserted.is_a?(Array)
       end
+      edits = edits.sort_by { |edit| fetch(edit, "start") }
       previous_end = 0
       previous_start = nil
       edits.each do |edit|
@@ -326,7 +344,7 @@ module Sadr
       raise KeyError, "key not found: #{key}"
     end
 
-    private_class_method :scan_semantic, :validate_text_edits, :validate_document_change, :validate_uri, :percent_encode, :percent_decode,
+    private_class_method :end_offset, :scan_semantic, :validate_text_edits, :validate_document_change, :validate_uri, :percent_encode, :percent_decode,
       :valid_position?, :position_tuple, :fetch
   end
 end

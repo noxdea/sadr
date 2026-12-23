@@ -78,9 +78,6 @@ class ProtocolTest < Minitest::Test
     assert_raises(Sadr::Error) { Sadr::Protocol.semantic_delta(data, [{"start" => -1, "deleteCount" => 2}]) }
     assert_raises(Sadr::Error) { Sadr::Protocol.semantic_delta([], [{"start" => nil}]) }
     assert_raises(Sadr::Error) do
-      Sadr::Protocol.semantic_delta(data, [{"start" => 5, "deleteCount" => 0}, {"start" => 0, "deleteCount" => 0}])
-    end
-    assert_raises(Sadr::Error) do
       Sadr::Protocol.semantic_delta(data, [{"start" => 0, "deleteCount" => 5}, {"start" => 4, "deleteCount" => 1}])
     end
     assert_raises(Sadr::Error) do
@@ -134,5 +131,22 @@ class ProtocolTest < Minitest::Test
     assert_raises(Sadr::Error) { Sadr::Protocol.workspace_edit("changes" => {"file:///tmp/a" => [{"newText" => "x"}]}) }
     assert_raises(Sadr::Error) { Sadr::Protocol.workspace_edit("documentChanges" => [{"kind" => "copy", "uri" => "file:///tmp/a"}]) }
     assert_raises(Sadr::Error) { Sadr::Protocol.workspace_edit("documentChanges" => [{"textDocument" => {"uri" => "file:///tmp/a", "version" => 0x80000000}, "edits" => []}]) }
+  end
+
+  def test_positions_past_the_last_line_clamp_to_the_end_of_the_document
+    ["", "one", "one\ntwo", "one\n"].each do |text|
+      index = TextIndex.new(text)
+      whole = {"range" => {"start" => {"line" => 0, "character" => 0}, "end" => {"line" => 1_000_000, "character" => 5}}, "newText" => "x"}
+
+      assert_equal [[0...text.bytesize, "x"]], Sadr::Protocol.text_edits(index, [whole])
+    end
+  end
+
+  def test_semantic_delta_edits_may_arrive_unsorted
+    data = [0, 1, 1, 0, 0, 0, 2, 1, 0, 0]
+    edits = [{"start" => 6, "deleteCount" => 1, "data" => [9]}, {"start" => 1, "deleteCount" => 1, "data" => [8]}]
+
+    assert_equal [0, 8, 1, 0, 0, 0, 9, 1, 0, 0], Sadr::Protocol.semantic_delta(data, edits)
+    assert_equal 6, edits.first["start"]
   end
 end
