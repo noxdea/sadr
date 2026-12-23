@@ -44,7 +44,9 @@ module Sadr
     }.freeze
     RESPONSE_ITEM_LIMIT = 10_000
     STABLE_SECONDS = 180
-    private_constant :RESPONSE_ITEM_LIMIT, :STABLE_SECONDS
+    FILE_OPERATIONS = {will_create: "willCreate", did_create: "didCreate", will_rename: "willRename",
+      did_rename: "didRename", will_delete: "willDelete", did_delete: "didDelete"}.freeze
+    private_constant :RESPONSE_ITEM_LIMIT, :STABLE_SECONDS, :FILE_OPERATIONS
 
     attr_reader :capabilities, :transport, :diagnostics, :state, :errors, :server_info, :position_encoding
 
@@ -347,6 +349,23 @@ module Sadr
           FileWatchers.match?(registration["registerOptions"], path, type, @root)
       end
     end
+
+    # Whether the server asked for this operation, such as :will_rename or :did_delete, on a file or folder.
+    def file_operation?(operation, uri, folder: false)
+      method = FILE_OPERATIONS.fetch(operation) { raise Error, "unknown file operation" }
+      path = Protocol.path(valid_uri(uri))
+      workspace = @capabilities["workspace"]
+      operations = workspace["fileOperations"] if workspace.is_a?(Hash)
+      operations.is_a?(Hash) && FileWatchers.operation?(operations[method], path, folder)
+    end
+
+    # The "will" requests answer with edits to apply before the files change, or nil.
+    def will_create_files(uris) = checked_request("workspace/willCreateFiles", file_params(uris), :workspace_edit)
+    def will_rename_files(uris) = checked_request("workspace/willRenameFiles", rename_params(uris), :workspace_edit)
+    def will_delete_files(uris) = checked_request("workspace/willDeleteFiles", file_params(uris), :workspace_edit)
+    def did_create_files(uris) = notify("workspace/didCreateFiles", file_params(uris))
+    def did_rename_files(uris) = notify("workspace/didRenameFiles", rename_params(uris))
+    def did_delete_files(uris) = notify("workspace/didDeleteFiles", file_params(uris))
 
     def did_change_workspace_folders(added: [], removed: [])
       added, removed = [added, removed].map do |paths|
@@ -1032,6 +1051,7 @@ module Sadr
           },
           workspace: {applyEdit: true, configuration: true, workspaceFolders: true,
             didChangeConfiguration: {dynamicRegistration: false}, didChangeWatchedFiles: {dynamicRegistration: true, relativePatternSupport: true},
+            fileOperations: {dynamicRegistration: false, didCreate: true, willCreate: true, didRename: true, willRename: true, didDelete: true, willDelete: true},
             workspaceEdit: {documentChanges: true, resourceOperations: %w[create rename delete], failureHandling: "abort"}}
         }
       }
@@ -1070,6 +1090,18 @@ module Sadr
 
       Protocol.range_value(change.range) if change.range
       utf8_string(change.text, "change text must be valid UTF-8")
+    end
+
+    def file_params(uris)
+      raise Error, "file URIs must be an Array" unless uris.is_a?(Array)
+
+      {files: uris.map { |uri| {uri: valid_uri(uri)} }}
+    end
+
+    def rename_params(uris)
+      raise Error, "renamed files must map old URIs to new URIs" unless uris.is_a?(Hash)
+
+      {files: uris.map { |old, new| {oldUri: valid_uri(old), newUri: valid_uri(new)} }}
     end
 
     def valid_uri(uri)

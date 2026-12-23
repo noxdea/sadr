@@ -317,4 +317,61 @@ class ExtendedClientTest < Minitest::Test
   ensure
     client&.stop
   end
+
+  def test_file_operations_send_uris_and_return_checked_edits
+    old, new = Sadr::Protocol.uri("/work/a.rb"), Sadr::Protocol.uri("/work/b.rb")
+    edit = {"changes" => {URI => [{"range" => WIRE_RANGE, "newText" => "b"}]}}
+    server = Sadr::Testing::FakeServer.new(responses: {
+      "workspace/willRenameFiles" => edit, "workspace/willCreateFiles" => nil, "workspace/willDeleteFiles" => {"changes" => 1}
+    })
+    client = Sadr::Testing::FakeClient.new(server: server)
+    client.start
+
+    assert_equal edit, client.will_rename_files(old => new).await(timeout: 1)
+    assert_nil client.will_create_files([new]).await(timeout: 1)
+    assert_raises(Sadr::Error) { client.will_delete_files([old]).await(timeout: 1) }
+    client.did_rename_files(old => new)
+    client.did_create_files([new])
+    client.did_delete_files([old])
+
+    sent = server.messages.to_h { |message| [message["method"], message["params"]] }
+    %w[willRename didRename].each do |name|
+      assert_equal({"files" => [{"oldUri" => old, "newUri" => new}]}, sent.fetch("workspace/#{name}Files"))
+    end
+    assert_equal({"files" => [{"uri" => new}]}, sent.fetch("workspace/didCreateFiles"))
+    assert_equal({"files" => [{"uri" => old}]}, sent.fetch("workspace/didDeleteFiles"))
+    assert_raises(Sadr::Error) { client.did_rename_files([old, new]) }
+    assert_raises(Sadr::Error) { client.did_create_files(["not a uri"]) }
+  ensure
+    client&.stop
+  end
+
+  def test_file_operation_filters_decide_which_paths_matter
+    filters = lambda do |*patterns|
+      {"filters" => patterns.map { |pattern| pattern.is_a?(Hash) && pattern.key?("pattern") ? pattern : {"pattern" => pattern} }}
+    end
+    operations = {
+      "willRename" => filters.call({"glob" => "**/*.{ts,js}", "matches" => "file"}, {"glob" => "**/lib", "matches" => "folder"},
+        {"glob" => "**/work/**", "options" => {"ignoreCase" => true}}),
+      "didRename" => filters.call({"scheme" => "untitled", "pattern" => {"glob" => "**"}}),
+      "willDelete" => filters.call({"glob" => "{a,b}" * 30}, {"glob" => 1}, 2),
+      "didDelete" => {"filters" => nil}
+    }
+    server = Sadr::Testing::FakeServer.new(capabilities:
+      Sadr::Testing::FakeServer::DEFAULT_CAPABILITIES.merge("workspace" => {"fileOperations" => operations}))
+    client = Sadr::Testing::FakeClient.new(server: server)
+    wants = ->(operation, path, **options) { client.file_operation?(operation, Sadr::Protocol.uri(path), **options) }
+    refute wants.call(:will_rename, "/x/a.ts")
+    client.start
+
+    assert wants.call(:will_rename, "/x/.y/a.ts")
+    refute wants.call(:will_rename, "/x/a.ts", folder: true)
+    refute wants.call(:will_rename, "/x/a.rb")
+    assert wants.call(:will_rename, "/x/lib", folder: true)
+    assert wants.call(:will_rename, "/WORK/x/a.rb")
+    %i[did_rename will_delete did_delete will_create].each { |operation| refute wants.call(operation, "/x/a.ts") }
+    assert_raises(Sadr::Error) { wants.call(:rename, "/x/a.ts") }
+  ensure
+    client&.stop
+  end
 end

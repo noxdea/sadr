@@ -5,6 +5,7 @@
 - Add declaration, on-type formatting, and inlay hint resolution requests
 - Track capabilities registered by the server and match changed files against its watchers
 - Add workspace folder changes
+- Add requests and notifications for created, renamed, and deleted files, and match paths against the server's filters
 - Synchronize incremental changes without indexing the whole document
 - Break lines only at LSP line endings and clamp positions past the last line
 - Accept call hierarchy ranges outside the reported item range and unsorted semantic token edits

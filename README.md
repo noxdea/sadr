@@ -118,6 +118,21 @@ end
 client.did_change_workspace_folders(added: ["/work/lib"], removed: ["/work/old"])
 ```
 
+Before renaming, creating, or deleting files, ask the server for the edits that
+keep other files correct, such as updated imports, and tell it afterwards.
+`file_operation?` reports whether the server wants to know about a path:
+
+```ruby
+old_uri, new_uri = Sadr::Protocol.uri("/work/a.ts"), Sadr::Protocol.uri("/work/b.ts")
+if client.file_operation?(:will_rename, old_uri)
+  edit = client.will_rename_files(old_uri => new_uri).await(timeout: 5)
+end
+client.did_rename_files(old_uri => new_uri) if client.file_operation?(:did_rename, old_uri)
+```
+
+`will_create_files`, `will_delete_files`, and their `did_` notifications take an
+array of URIs. Pass `folder: true` to `file_operation?` for a directory.
+
 Configuration settings may be any JSON value, as required by LSP. Sadr snapshots
 them before sending so later caller mutations do not alter configuration replies.
 

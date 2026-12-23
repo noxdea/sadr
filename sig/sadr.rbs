@@ -181,6 +181,13 @@ module Sadr
     def did_change_configuration: (json settings) -> untyped
     def did_change_watched_files: (Array[object] events) -> untyped
     def watches_file?: (String uri, Integer type) -> bool
+    def file_operation?: (Symbol operation, String uri, ?folder: bool) -> bool
+    def will_create_files: (Array[String] uris) -> Future
+    def will_rename_files: (Hash[String, String] uris) -> Future
+    def will_delete_files: (Array[String] uris) -> Future
+    def did_create_files: (Array[String] uris) -> untyped
+    def did_rename_files: (Hash[String, String] uris) -> untyped
+    def did_delete_files: (Array[String] uris) -> untyped
     def did_change_workspace_folders: (?added: Array[String], ?removed: Array[String]) -> untyped
   end
 

@@ -36,6 +36,25 @@ module Sadr
       end
     end
 
+    # File operation filters match whole paths. Servers send them unchecked, so ill-formed or costly ones match nothing.
+    def operation?(options, path, folder)
+      filters = options["filters"] if options.is_a?(Hash)
+      return false unless filters.is_a?(Array) && filters.length <= MAX_EXPANSIONS
+
+      patterns = filters.filter_map do |filter|
+        next unless filter.is_a?(Hash) && [nil, "file"].include?(filter["scheme"]) && filter["pattern"].is_a?(Hash)
+
+        glob, matches, extra = filter["pattern"].values_at("glob", "matches", "options")
+        next unless glob.is_a?(String) && glob.bytesize <= 8192 && !glob.include?("\0")
+        next if matches && matches != (folder ? "folder" : "file")
+
+        [glob, extra.is_a?(Hash) && extra["ignoreCase"] ? FLAGS | File::FNM_CASEFOLD : FLAGS]
+      end
+      return false if patterns.sum { |glob, _| expansions(glob) } > MAX_EXPANSIONS
+
+      patterns.any? { |glob, flags| File.fnmatch?(tail(glob), path, flags) }
+    end
+
     def split(glob, root)
       return [root, glob] if glob.is_a?(String)
       return unless glob.is_a?(Hash) && glob["pattern"].is_a?(String)
