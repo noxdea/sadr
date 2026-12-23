@@ -6,6 +6,7 @@ module Sadr
       completion: "completion",
       hover: "hover",
       definition: "definition",
+      declaration: "declaration",
       type_definition: "typeDefinition",
       implementation: "implementation",
       signature_help: "signatureHelp",
@@ -19,6 +20,7 @@ module Sadr
       "completion" => :completion,
       "hover" => :hover,
       "definition" => :locations,
+      "declaration" => :locations,
       "typeDefinition" => :locations,
       "implementation" => :locations,
       "references" => :locations,
@@ -32,6 +34,7 @@ module Sadr
       "documentSymbol" => :document_symbols,
       "formatting" => :text_edits,
       "rangeFormatting" => :text_edits,
+      "onTypeFormatting" => :text_edits,
       "codeAction" => :code_actions,
       "codeLens" => :code_lenses,
       "inlayHint" => :inlay_hints,
@@ -48,6 +51,8 @@ module Sadr
     def initialize(command:, root: Dir.pwd, dispatch: ->(&block) { block.call }, restart: true, env: {}, initialization_options: nil, configuration: {})
       @command = command
       @root = File.expand_path(root)
+      @workspace_folders = [workspace_folder(@root)].freeze
+      @registrations = {}
       @dispatch = dispatch
       @restart = restart
       @env = env
@@ -147,6 +152,9 @@ module Sadr
 
       @handlers[method.to_s] = handler
     end
+
+    # Capabilities the server registered after initialization, as LSP Registration objects.
+    def registrations = @lock.synchronize { @registrations.values }
 
     def supports?(capability) = !!@capabilities[capability.to_s]
 
@@ -273,6 +281,12 @@ module Sadr
       request_document("rangeFormatting", uri, range: Protocol.range_hash(range), options: formatting_options(options))
     end
 
+    def on_type_formatting(uri, position, character, options)
+      character = utf8_string(character, "typed character must be a valid UTF-8 String")
+
+      request_at("onTypeFormatting", uri, position, ch: character, options: formatting_options(options))
+    end
+
     def code_action(uri, range, context)
       raise Error, "code action context must be an object" unless context.is_a?(Hash)
 
@@ -320,6 +334,34 @@ module Sadr
         {uri: valid_uri(uri), type: type}
       end
       notify("workspace/didChangeWatchedFiles", changes: values)
+    end
+
+    # Whether the server registered a watcher that covers this change of a file.
+    def watches_file?(uri, type)
+      raise Error, "invalid file event" unless type.is_a?(Integer) && type.between?(1, 3)
+
+      path = Protocol.path(valid_uri(uri))
+      registrations = @lock.synchronize { @registrations.values }
+      registrations.any? do |registration|
+        registration["method"] == "workspace/didChangeWatchedFiles" &&
+          FileWatchers.match?(registration["registerOptions"], path, type, @root)
+      end
+    end
+
+    def did_change_workspace_folders(added: [], removed: [])
+      added, removed = [added, removed].map do |paths|
+        raise Error, "workspace folders must be an Array" unless paths.is_a?(Array)
+
+        paths.map { |path| workspace_folder(path) }.uniq
+      end
+      @document_lock.synchronize do
+        @lock.synchronize do
+          ensure_running!
+          kept = @workspace_folders.reject { |folder| removed.include?(folder) }
+          @workspace_folders = (kept | added).freeze
+        end
+        notify("workspace/didChangeWorkspaceFolders", event: {added: added, removed: removed})
+      end
     end
 
     def diagnostic(uri, previous_result_id: nil)
@@ -375,6 +417,8 @@ module Sadr
     def resolve_completion(item) = resolve("completionItem/resolve", item, :completion_item)
     def resolve_code_action(action) = resolve("codeAction/resolve", action, :code_action)
     def resolve_code_lens(lens) = resolve("codeLens/resolve", lens, :code_lens)
+
+    def resolve_inlay_hint(hint) = resolve("inlayHint/resolve", hint, :inlay_hint)
 
     def resolve_document_link(link)
       link = json_snapshot(link, "document link must be JSON")
@@ -462,6 +506,7 @@ module Sadr
         end
         @state = state
         @epoch += 1
+        @registrations.clear
         @semantic.clear
         @semantic_requests.clear
         @semantic_generation += 1
@@ -595,6 +640,9 @@ module Sadr
       when :inlay_hints
         valid = value.nil? || value.is_a?(Array)
         value&.each { |hint| validate_inlay_hint(hint) }
+      when :inlay_hint
+        valid = value.is_a?(Hash)
+        validate_inlay_hint(value) if valid
       when :folding_ranges
         valid = value.nil? || (value.is_a?(Array) && value.all? { |range| valid_folding_range?(range) })
       when :document_links
@@ -945,12 +993,14 @@ module Sadr
       end
     end
 
+    def workspace_folder(path) = {uri: Protocol.uri(path), name: File.basename(File.expand_path(path))}.freeze
+
     def initialize_params
       {
         processId: Process.pid,
         rootUri: Protocol.uri(@root),
         clientInfo: {name: "Sadr", version: VERSION},
-        workspaceFolders: [{uri: Protocol.uri(@root), name: File.basename(@root)}],
+        workspaceFolders: @lock.synchronize { @workspace_folders },
         initializationOptions: @initialization_options,
         capabilities: {
           general: {positionEncodings: ["utf-16"]},
@@ -958,6 +1008,7 @@ module Sadr
           textDocument: {
             synchronization: {dynamicRegistration: false, didSave: true},
             completion: {completionItem: {snippetSupport: true, documentationFormat: %w[markdown plaintext], resolveSupport: {properties: %w[documentation detail additionalTextEdits]}}},
+            declaration: {dynamicRegistration: false, linkSupport: true},
             hover: {contentFormat: %w[markdown plaintext]},
             signatureHelp: {signatureInformation: {documentationFormat: %w[markdown plaintext], parameterInformation: {labelOffsetSupport: true}}},
             documentSymbol: {hierarchicalDocumentSymbolSupport: true},
@@ -971,15 +1022,16 @@ module Sadr
             linkedEditingRange: {dynamicRegistration: false},
             formatting: {dynamicRegistration: false},
             rangeFormatting: {dynamicRegistration: false},
+            onTypeFormatting: {dynamicRegistration: false},
             codeAction: {codeActionLiteralSupport: {codeActionKind: {valueSet: %w[quickfix refactor refactor.extract refactor.inline refactor.rewrite source source.organizeImports]}}, resolveSupport: {properties: ["edit"]}},
             publishDiagnostics: {relatedInformation: true, versionSupport: true},
             diagnostic: {dynamicRegistration: false, relatedDocumentSupport: false},
-            inlayHint: {dynamicRegistration: false},
+            inlayHint: {dynamicRegistration: false, resolveSupport: {properties: %w[tooltip textEdits label.tooltip label.location label.command]}},
             codeLens: {dynamicRegistration: false},
             semanticTokens: {requests: {full: {delta: true}}, tokenTypes: %w[namespace type class enum interface struct typeParameter parameter variable property enumMember event function method macro keyword modifier comment string number regexp operator decorator], tokenModifiers: %w[declaration definition readonly static deprecated abstract async modification documentation defaultLibrary], formats: ["relative"], overlappingTokenSupport: false, multilineTokenSupport: false}
           },
           workspace: {applyEdit: true, configuration: true, workspaceFolders: true,
-            didChangeConfiguration: {dynamicRegistration: false}, didChangeWatchedFiles: {dynamicRegistration: false},
+            didChangeConfiguration: {dynamicRegistration: false}, didChangeWatchedFiles: {dynamicRegistration: true, relativePatternSupport: true},
             workspaceEdit: {documentChanges: true, resourceOperations: %w[create rename delete], failureHandling: "abort"}}
         }
       }
@@ -1215,6 +1267,7 @@ module Sadr
 
         begin
           receive_diagnostics(params) if method == "textDocument/publishDiagnostics"
+          receive_registrations(method, params, epoch) if %w[client/registerCapability client/unregisterCapability].include?(method)
           known = @handlers.key?(method)
           result = @handlers[method]&.call(params)
           next unless message.key?("id")
@@ -1247,6 +1300,32 @@ module Sadr
       end
     end
 
+    def receive_registrations(method, params, epoch)
+      if method == "client/registerCapability"
+        added = json_snapshot(params["registrations"], "invalid capability registration")
+        valid = added.is_a?(Array) && added.all? do |registration|
+          registration.is_a?(Hash) && registration["id"].is_a?(String) && registration["method"].is_a?(String) &&
+            (registration["method"] != "workspace/didChangeWatchedFiles" || FileWatchers.valid?(registration["registerOptions"]))
+        end
+        raise Error, "invalid capability registration" unless valid
+      else
+        # LSP itself spells this key "unregisterations".
+        removed = params["unregisterations"]
+        valid = removed.is_a?(Array) && removed.all? { |registration| registration.is_a?(Hash) && registration["id"].is_a?(String) }
+        raise Error, "invalid capability unregistration" unless valid
+      end
+      @lock.synchronize do
+        return unless epoch == @epoch
+
+        added&.each { |registration| @registrations[registration["id"]] = registration }
+        removed&.each { |registration| @registrations.delete(registration["id"]) }
+        next if @registrations.length <= RESPONSE_ITEM_LIMIT
+
+        @registrations.clear
+        raise Error, "too many capability registrations"
+      end
+    end
+
     def built_in_request(method, params)
       case method
       when "workspace/configuration"
@@ -1259,7 +1338,9 @@ module Sadr
           section.to_s.split(".").reduce(configuration) { |value, key| value[key] if value.is_a?(Hash) }
         end]
       when "workspace/workspaceFolders"
-        [true, [{uri: Protocol.uri(@root), name: File.basename(@root)}]]
+        [true, @lock.synchronize { @workspace_folders }]
+      when "client/registerCapability", "client/unregisterCapability"
+        [true, nil]
       when "window/workDoneProgress/create", "workspace/semanticTokens/refresh", "workspace/inlayHint/refresh", "workspace/codeLens/refresh", "workspace/diagnostic/refresh"
         [true, nil]
       else

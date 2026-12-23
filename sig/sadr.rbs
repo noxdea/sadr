@@ -132,6 +132,7 @@ module Sadr
     def start: (?timeout: Numeric) -> Hash[String, json]
     def stop: () -> untyped
     def running?: () -> bool
+    def registrations: () -> Array[object]
     def supports?: (String | Symbol capability) -> bool
     def request: (String | Symbol method, ?json params) -> Future
     def notify: (String | Symbol method, ?json params) -> untyped
@@ -143,6 +144,7 @@ module Sadr
     def completion: (String uri, Position position, **json params) -> Future
     def hover: (String uri, Position position, **json params) -> Future
     def definition: (String uri, Position position, **json params) -> Future
+    def declaration: (String uri, Position position, **json params) -> Future
     def type_definition: (String uri, Position position, **json params) -> Future
     def implementation: (String uri, Position position, **json params) -> Future
     def references: (String uri, Position position, ?include_declaration: bool) -> Future
@@ -156,6 +158,7 @@ module Sadr
     def document_symbol: (String uri) -> Future
     def formatting: (String uri, object options) -> Future
     def range_formatting: (String uri, Range_ range, object options) -> Future
+    def on_type_formatting: (String uri, Position position, String character, object options) -> Future
     def code_action: (String uri, Range_ range, object context) -> Future
     def code_lens: (String uri) -> Future
     def inlay_hint: (String uri, Range_ range) -> Future
@@ -168,6 +171,7 @@ module Sadr
     def resolve_completion: (object item) -> Future
     def resolve_code_action: (object action) -> Future
     def resolve_code_lens: (object lens) -> Future
+    def resolve_inlay_hint: (object hint) -> Future
     def resolve_document_link: (object link) -> Future
     def call_hierarchy_incoming_calls: (object item) -> Future
     def call_hierarchy_outgoing_calls: (object item) -> Future
@@ -176,6 +180,8 @@ module Sadr
     def execute_command: (String command, ?arguments: Array[json]) -> Future
     def did_change_configuration: (json settings) -> untyped
     def did_change_watched_files: (Array[object] events) -> untyped
+    def watches_file?: (String uri, Integer type) -> bool
+    def did_change_workspace_folders: (?added: Array[String], ?removed: Array[String]) -> untyped
   end
 
   module Testing

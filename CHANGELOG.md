@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Add declaration, on-type formatting, and inlay hint resolution requests
+- Track capabilities registered by the server and match changed files against its watchers
+- Add workspace folder changes
+- Synchronize incremental changes without indexing the whole document
+- Break lines only at LSP line endings and clamp positions past the last line
+- Accept call hierarchy ranges outside the reported item range and unsorted semantic token edits
+- Read deeply nested selection ranges without dropping the connection
+- Request full semantic tokens after a rejected delta
+- Renew the restart budget on start and after three minutes of stable running
+- Send `shutdown` and `exit` without parameters and close a document before opening it again
+- Answer `null` for configuration sections below a scalar value
+
 ## 0.2.0 - 2026-09-16
 
 - Add document highlights, folding ranges, selection ranges, and rename preparation

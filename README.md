@@ -65,8 +65,8 @@ client.stop
 ## Protocol coverage
 
 Document highlights, folding and selection ranges, rename preparation,
-hierarchy preparation, document links, linked editing ranges, and range
-formatting use the same URI and UTF-16 position values:
+hierarchy preparation, document links, linked editing ranges, range formatting,
+and on-type formatting use the same URI and UTF-16 position values:
 
 ```ruby
 highlights = client.document_highlight(document.uri, position).await
@@ -76,6 +76,8 @@ rename_range = client.prepare_rename(document.uri, position).await
 range = Sadr::Range_.new(start: position, end: position)
 formatted = client.range_formatting(document.uri, range,
   tabSize: 2, insertSpaces: true).await
+typed = client.on_type_formatting(document.uri, position, "\n",
+  {tabSize: 2, insertSpaces: true}).await
 ```
 
 Prepared hierarchy items can be followed in either direction. Document links
@@ -105,6 +107,17 @@ client.did_change_watched_files([{uri: document.uri, type: 2}])
 ```
 
 Watched-file types follow LSP: `1` created, `2` changed, and `3` deleted.
+Servers register the files they care about after initialization. Use
+`watches_file?` to forward only those events; `registrations` returns every
+capability the server registered this way:
+
+```ruby
+if client.watches_file?(document.uri, 2)
+  client.did_change_watched_files([{uri: document.uri, type: 2}])
+end
+client.did_change_workspace_folders(added: ["/work/lib"], removed: ["/work/old"])
+```
+
 Configuration settings may be any JSON value, as required by LSP. Sadr snapshots
 them before sending so later caller mutations do not alter configuration replies.
 

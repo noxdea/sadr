@@ -225,7 +225,95 @@ class ExtendedClientTest < Minitest::Test
     assert_equal 1, text.dig("rename", "prepareSupportDefaultBehavior")
     workspace = initialize.dig("params", "capabilities", "workspace")
     assert_equal false, workspace.dig("didChangeConfiguration", "dynamicRegistration")
-    assert_equal false, workspace.dig("didChangeWatchedFiles", "dynamicRegistration")
+    assert_equal true, workspace.dig("didChangeWatchedFiles", "dynamicRegistration")
+  ensure
+    client&.stop
+  end
+
+  def test_declaration_on_type_formatting_and_inlay_hint_resolution
+    hint = {"position" => {"line" => 0, "character" => 0}, "label" => "x"}
+    server = Sadr::Testing::FakeServer.new(responses: {
+      "textDocument/declaration" => {"uri" => URI, "range" => WIRE_RANGE},
+      "textDocument/onTypeFormatting" => [{"range" => WIRE_RANGE, "newText" => "y"}],
+      "inlayHint/resolve" => ->(params, _message) { params.merge("tooltip" => "resolved") }
+    })
+    client = Sadr::Testing::FakeClient.new(server: server)
+    client.start
+
+    assert_equal URI, client.declaration(URI, POSITION).await["uri"]
+    assert_equal "y", client.on_type_formatting(URI, POSITION, "\n", {tabSize: 2, insertSpaces: true}).await.first["newText"]
+    sent = server.messages.last["params"]
+    assert_equal ["\n", {"tabSize" => 2, "insertSpaces" => true}], sent.values_at("ch", "options")
+    assert_equal "resolved", client.resolve_inlay_hint(hint).await["tooltip"]
+    assert_raises(Sadr::Error) { client.resolve_inlay_hint({}).await }
+    assert_raises(Sadr::Error) { client.on_type_formatting(URI, POSITION, 1, {tabSize: 2, insertSpaces: true}) }
+  ensure
+    client&.stop
+  end
+
+  def test_workspace_folder_changes_are_sent_and_answered
+    server = Sadr::Testing::FakeServer.new
+    client = Sadr::Testing::FakeClient.new(server: server, root: "/work/app")
+    client.start
+    client.did_change_workspace_folders(added: ["/work/lib", "/work/lib"])
+    client.did_change_workspace_folders(added: ["/work/lib"], removed: ["/work/app"])
+
+    event = server.messages.last.dig("params", "event")
+    assert_equal [Sadr::Protocol.uri("/work/app")], event["removed"].map { |folder| folder["uri"] }
+    folders = client.send(:built_in_request, "workspace/workspaceFolders", nil).last
+    assert_equal [{uri: Sadr::Protocol.uri("/work/lib"), name: "lib"}], folders
+    assert_raises(Sadr::Error) { client.did_change_workspace_folders(added: "/work/lib") }
+  ensure
+    client&.stop
+  end
+
+  def register(client, method, params)
+    client.send(:receive, {"jsonrpc" => "2.0", "id" => "r", "method" => method, "params" => params}, nil)
+    client.server.messages.last
+  end
+
+  def test_registered_file_watchers_decide_which_events_matter
+    client = Sadr::Testing::FakeClient.new(root: "/work/app")
+    client.start
+    watchers = [
+      {"globPattern" => "**/*.{rb,erb}"}, {"globPattern" => "config/**", "kind" => 4},
+      {"globPattern" => {"baseUri" => Sadr::Protocol.uri("/shared"), "pattern" => "*.yml"}}
+    ]
+    registration = {"id" => "w", "method" => "workspace/didChangeWatchedFiles", "registerOptions" => {"watchers" => watchers}}
+    refute client.watches_file?(Sadr::Protocol.uri("/work/app/a.rb"), 2)
+    assert_nil register(client, "client/registerCapability", {"registrations" => [registration]}).fetch("result")
+
+    assert_equal [registration], client.registrations
+    watched = ->(path, type = 2) { client.watches_file?(Sadr::Protocol.uri(path), type) }
+    assert watched.call("/work/app/a.rb")
+    assert watched.call("/work/app/.hidden/b/c.erb")
+    refute watched.call("/work/other/a.rb")
+    refute watched.call("/work/app/config/x/y")
+    assert watched.call("/work/app/config/x/y", 3)
+    assert watched.call("/shared/a.yml")
+    refute watched.call("/shared/b/a.yml")
+
+    register(client, "client/unregisterCapability", {"unregisterations" => [{"id" => "w", "method" => "workspace/didChangeWatchedFiles"}]})
+    assert_empty client.registrations
+  ensure
+    client&.stop
+  end
+
+  def test_malformed_and_oversized_registrations_are_refused
+    client = Sadr::Testing::FakeClient.new
+    client.start
+    watch = lambda do |*globs|
+      watchers = globs.map { |glob| {"globPattern" => glob} }
+      [{"id" => "w", "method" => "workspace/didChangeWatchedFiles", "registerOptions" => {"watchers" => watchers}}]
+    end
+
+    [nil, [{}], watch.call(1), watch.call("{a,b}" * 30), watch.call("{a,b}" * 13, "{a,b}" * 13),
+      watch.call({"baseUri" => "http://x/", "pattern" => "*"})].each do |registrations|
+      response = register(client, "client/registerCapability", {"registrations" => registrations})
+      assert_equal(-32603, response.dig("error", "code"))
+    end
+    assert_empty client.registrations
+    assert client.running?
   ensure
     client&.stop
   end
