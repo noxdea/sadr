@@ -40,6 +40,9 @@ module Sadr
       "inlayHint" => :inlay_hints,
       "foldingRange" => :folding_ranges,
       "documentLink" => :document_links,
+      "willSaveWaitUntil" => :text_edits,
+      "documentColor" => :document_colors,
+      "colorPresentation" => :color_presentations,
       "diagnostic" => :diagnostic
     }.freeze
     RESPONSE_ITEM_LIMIT = 10_000
@@ -240,6 +243,13 @@ module Sadr
       raise Error, "document is not open"
     end
 
+    # Asks for edits to apply before saving, or nil. Reasons: 1 manual, 2 after a delay, 3 focus lost.
+    def will_save_wait_until(uri, reason: 1)
+      raise Error, "invalid save reason" unless reason.is_a?(Integer) && reason.between?(1, 3)
+
+      request_document("willSaveWaitUntil", uri, reason: reason)
+    end
+
     def close(uri)
       uri = valid_uri(uri)
       @document_lock.synchronize do
@@ -299,6 +309,15 @@ module Sadr
     def inlay_hint(uri, range) = request_document("inlayHint", uri, range: Protocol.range_hash(range))
     def folding_range(uri) = request_document("foldingRange", uri)
     def document_link(uri) = request_document("documentLink", uri)
+    def document_color(uri) = request_document("documentColor", uri)
+
+    # Texts that write the color, such as "#ff0000" and "red", for the range that document_color reported.
+    def color_presentation(uri, color, range)
+      color = json_snapshot(color, "color must be JSON")
+      raise Error, "invalid color" unless valid_color?(color)
+
+      request_document("colorPresentation", uri, color: color, range: Protocol.range_hash(range))
+    end
 
     def selection_range(uri, positions)
       raise Error, "positions must be an Array" unless positions.is_a?(Array)
@@ -437,6 +456,7 @@ module Sadr
     def resolve_code_action(action) = resolve("codeAction/resolve", action, :code_action)
     def resolve_code_lens(lens) = resolve("codeLens/resolve", lens, :code_lens)
 
+    def resolve_workspace_symbol(symbol) = resolve("workspaceSymbol/resolve", symbol, :workspace_symbol)
     def resolve_inlay_hint(hint) = resolve("inlayHint/resolve", hint, :inlay_hint)
 
     def resolve_document_link(link)
@@ -638,6 +658,12 @@ module Sadr
         valid = valid_document_symbols?(value)
       when :workspace_symbols
         valid = valid_workspace_symbols?(value)
+      when :workspace_symbol
+        valid = valid_workspace_symbol?(value)
+      when :document_colors
+        valid = value.nil? || (value.is_a?(Array) && value.all? { |item| item.is_a?(Hash) && valid_color?(item["color"]) && Protocol.range_value(item["range"]) })
+      when :color_presentations
+        valid = value.nil? || (value.is_a?(Array) && value.all? { |item| valid_color_presentation?(item) })
       when :locations
         valid = value.nil? || valid_locations?(value)
       when :prepare_rename
@@ -924,6 +950,18 @@ module Sadr
       false
     end
 
+    def valid_color?(color)
+      color.is_a?(Hash) && %w[red green blue alpha].all? { |key| color[key].is_a?(Numeric) && color[key].between?(0, 1) }
+    end
+
+    def valid_color_presentation?(item)
+      return false unless item.is_a?(Hash) && item["label"].is_a?(String)
+
+      validate_text_edits([item["textEdit"]]) if item.key?("textEdit")
+      validate_text_edits(item["additionalTextEdits"]) if item.key?("additionalTextEdits")
+      true
+    end
+
     def range_contains_position?(range, position)
       range = Protocol.range_value(range)
       position_before_or_equal?(range.start, position) && position_before_or_equal?(position, range.end)
@@ -1054,7 +1092,7 @@ module Sadr
           general: {positionEncodings: ["utf-16"]},
           window: {workDoneProgress: true},
           textDocument: {
-            synchronization: {dynamicRegistration: false, didSave: true},
+            synchronization: {dynamicRegistration: false, didSave: true, willSaveWaitUntil: true},
             completion: {completionItem: {snippetSupport: true, documentationFormat: %w[markdown plaintext], resolveSupport: {properties: %w[documentation detail additionalTextEdits]}}},
             declaration: {dynamicRegistration: false, linkSupport: true},
             hover: {contentFormat: %w[markdown plaintext]},
@@ -1068,6 +1106,7 @@ module Sadr
             typeHierarchy: {dynamicRegistration: false},
             documentLink: {dynamicRegistration: false, tooltipSupport: true},
             linkedEditingRange: {dynamicRegistration: false},
+            colorProvider: {dynamicRegistration: false},
             formatting: {dynamicRegistration: false},
             rangeFormatting: {dynamicRegistration: false},
             onTypeFormatting: {dynamicRegistration: false},
@@ -1078,7 +1117,7 @@ module Sadr
             codeLens: {dynamicRegistration: false},
             semanticTokens: {requests: {full: {delta: true}}, tokenTypes: %w[namespace type class enum interface struct typeParameter parameter variable property enumMember event function method macro keyword modifier comment string number regexp operator decorator], tokenModifiers: %w[declaration definition readonly static deprecated abstract async modification documentation defaultLibrary], formats: ["relative"], overlappingTokenSupport: false, multilineTokenSupport: false}
           },
-          workspace: {applyEdit: true, configuration: true, workspaceFolders: true,
+          workspace: {applyEdit: true, symbol: {dynamicRegistration: false, resolveSupport: {properties: ["location.range"]}}, configuration: true, workspaceFolders: true,
             didChangeConfiguration: {dynamicRegistration: false}, didChangeWatchedFiles: {dynamicRegistration: true, relativePatternSupport: true},
             fileOperations: {dynamicRegistration: false, didCreate: true, willCreate: true, didRename: true, willRename: true, didDelete: true, willDelete: true},
             workspaceEdit: {documentChanges: true, resourceOperations: %w[create rename delete], failureHandling: "abort"}}

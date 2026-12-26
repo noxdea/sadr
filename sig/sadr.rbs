@@ -140,6 +140,7 @@ module Sadr
     def open: (Document document) -> String
     def change: (String uri, Integer version, Array[ContentChange] changes) -> Document
     def save: (String uri, ?text: String?) -> untyped
+    def will_save_wait_until: (String uri, ?reason: Integer) -> Future
     def close: (String uri) -> untyped
     def completion: (String uri, Position position, **json params) -> Future
     def hover: (String uri, Position position, **json params) -> Future
@@ -165,12 +166,15 @@ module Sadr
     def folding_range: (String uri) -> Future
     def selection_range: (String uri, Array[Position | Hash[String | Symbol, Integer]] positions) -> Future
     def document_link: (String uri) -> Future
+    def document_color: (String uri) -> Future
+    def color_presentation: (String uri, Hash[untyped, untyped] color, Range_ | Hash[untyped, untyped] range) -> Future
     def diagnostic: (String uri, ?previous_result_id: String?) -> Future
     def semantic_tokens: (String uri, version: Integer) -> Array[Token]
     def workspace_symbols: (String query) -> Future
     def resolve_completion: (object item) -> Future
     def resolve_code_action: (object action) -> Future
     def resolve_code_lens: (object lens) -> Future
+    def resolve_workspace_symbol: (object symbol) -> Future
     def resolve_inlay_hint: (object hint) -> Future
     def resolve_document_link: (object link) -> Future
     def call_hierarchy_incoming_calls: (object item) -> Future

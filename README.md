@@ -98,6 +98,15 @@ link = client.document_link(document.uri).await&.first
 resolved_link = client.resolve_document_link(link).await if link
 ```
 
+Before saving, a server may want to change the document, for example to format it.
+Colors that a server finds come with the texts that can replace them:
+
+```ruby
+edits = client.will_save_wait_until(document.uri).await(timeout: 1)
+color = client.document_color(document.uri).await&.first
+choices = client.color_presentation(document.uri, color["color"], color["range"]).await if color
+```
+
 Workspace changes are notifications and return after the transport accepts the
 message:
 

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add requests for edits before saving, for document colors and their presentations, and for resolving workspace symbols
 - Treat a `null` property in a response or in diagnostics as absent. Servers that write `"command": null` or `"severity": null` lost the whole response.
 
 ## 0.2.1 - 2026-12-24

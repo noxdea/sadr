@@ -288,6 +288,30 @@ class ExtendedClientTest < Minitest::Test
     client&.stop
   end
 
+  def test_edits_before_saving_colors_and_workspace_symbol_resolution
+    color = {"red" => 1, "green" => 0.5, "blue" => 0, "alpha" => 1}
+    symbol = {"name" => "A", "kind" => 5, "location" => {"uri" => URI}}
+    server = Sadr::Testing::FakeServer.new(responses: {
+      "textDocument/willSaveWaitUntil" => [{"range" => WIRE_RANGE, "newText" => "y"}],
+      "textDocument/documentColor" => [{"range" => WIRE_RANGE, "color" => color}],
+      "textDocument/colorPresentation" => [{"label" => "red", "textEdit" => nil}],
+      "workspaceSymbol/resolve" => ->(params, _message) { params.merge("location" => {"uri" => URI, "range" => WIRE_RANGE}) }
+    })
+    client = Sadr::Testing::FakeClient.new(server: server)
+    client.start
+
+    assert_equal "y", client.will_save_wait_until(URI, reason: 3).await.first["newText"]
+    assert_equal 3, server.messages.last.dig("params", "reason")
+    found = client.document_color(URI).await.first
+    assert_equal [{"label" => "red"}], client.color_presentation(URI, found["color"], found["range"]).await
+    assert_equal({"textDocument" => {"uri" => URI}, "color" => color, "range" => WIRE_RANGE}, server.messages.last["params"])
+    assert_equal WIRE_RANGE, client.resolve_workspace_symbol(symbol).await.dig("location", "range")
+    assert_raises(Sadr::Error) { client.will_save_wait_until(URI, reason: 4) }
+    assert_raises(Sadr::Error) { client.color_presentation(URI, color.merge("red" => 2), RANGE) }
+  ensure
+    client&.stop
+  end
+
   def test_workspace_folder_changes_are_sent_and_answered
     server = Sadr::Testing::FakeServer.new
     client = Sadr::Testing::FakeClient.new(server: server, root: "/work/app")
