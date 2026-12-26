@@ -490,7 +490,7 @@ module Sadr
     end
 
     def checked_request(method, params, kind, **options)
-      send_request(method, params, ->(value) { validate_response(kind, value) }, **options)
+      send_request(method, params, ->(value) { accept_response(kind, value) }, **options)
     end
 
     def send_notification(method, params, state: :running, epoch: nil, transport: nil, allow_closing: false)
@@ -599,6 +599,33 @@ module Sadr
       future&.fulfill(error: error)
     end
 
+    def accept_response(kind, value)
+      validate_response(kind, value)
+    rescue Error
+      raise unless value.is_a?(Hash) || value.is_a?(Array)
+
+      begin
+        validate_response(kind, without_nulls(value))
+      rescue SystemStackError
+        raise Error, "invalid LSP response"
+      end
+    end
+
+    # Some servers write null for a property they mean to leave out. "data" and "arguments"
+    # belong to the server, and a null version or active parameter has a meaning.
+    def without_nulls(value)
+      case value
+      when Array then value.map { |item| without_nulls(item) }
+      when Hash
+        value.each_with_object({}) do |(key, item), result|
+          next if item.nil? && !%w[data version activeParameter].include?(key)
+
+          result[key] = %w[data arguments].include?(key) ? item : without_nulls(item)
+        end
+      else value
+      end
+    end
+
     def validate_response(kind, value)
       case kind
       when :initialize
@@ -671,6 +698,8 @@ module Sadr
         valid = valid_document_link?(value)
       when :diagnostic
         valid = value.nil? || valid_diagnostic_report?(value)
+      when :diagnostics
+        return Protocol.diagnostics(value)
       when :semantic
         valid = value.nil? || (value.is_a?(Hash) &&
           (!value.key?("resultId") || value["resultId"].is_a?(String)) &&
@@ -730,14 +759,14 @@ module Sadr
     def valid_signature_help?(help)
       return true if help.nil?
       return false unless help.is_a?(Hash) && help["signatures"].is_a?(Array)
-      return false unless optional_uint?(help, "activeSignature") && optional_uint?(help, "activeParameter")
+      return false unless optional_uint?(help, "activeSignature") && (help["activeParameter"].nil? || Protocol.uint?(help["activeParameter"]))
 
       help["signatures"].all? { |signature| valid_signature?(signature) }
     end
 
     def valid_signature?(signature)
       return false unless signature.is_a?(Hash) && signature["label"].is_a?(String)
-      return false unless optional_uint?(signature, "activeParameter")
+      return false unless signature["activeParameter"].nil? || Protocol.uint?(signature["activeParameter"])
       return true unless signature.key?("parameters")
 
       signature["parameters"].is_a?(Array) && signature["parameters"].all? do |parameter|
@@ -874,7 +903,7 @@ module Sadr
         return false unless range_contains_position?(range, position)
         return false if child_range && !range_contains_range?(range, child_range)
 
-        pending << [selection["parent"], position, range, depth + 1] if selection.key?("parent")
+        pending << [selection["parent"], position, range, depth + 1] if selection["parent"]
       end
       true
     rescue Error, KeyError
@@ -1061,7 +1090,7 @@ module Sadr
       mode = sync_mode
       raise Error, "invalid text document synchronization mode" unless mode.nil? || [0, 1, 2].include?(mode)
 
-      @position_encoding = @capabilities.fetch("positionEncoding", "utf-16")
+      @position_encoding = @capabilities["positionEncoding"] || "utf-16"
       unless @position_encoding == "utf-16"
         raise Error, "server selected unadvertised position encoding #{@position_encoding}"
       end
@@ -1323,7 +1352,7 @@ module Sadr
       version = params["version"]
       valid_version = version.nil? || (version.is_a?(Integer) && version.between?(-0x80000000, 0x7fffffff))
       raise Error, "invalid diagnostic version" unless valid_version
-      diagnostics = Protocol.diagnostics(params["diagnostics"])
+      diagnostics = accept_response(:diagnostics, params["diagnostics"])
       @lock.synchronize do
         document = @documents[uri]
         return if document && version && version < document.version

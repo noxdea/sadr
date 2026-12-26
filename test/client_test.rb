@@ -98,13 +98,15 @@ class ClientTest < Minitest::Test
       client.request("server_notification", method: "textDocument/publishDiagnostics",
         params: {uri: legal_uri, version: -1, diagnostics: []}).await
       client.request("server_notification", method: "textDocument/publishDiagnostics",
-        params: {uri: nullable_uri, version: nil, diagnostics: []}).await
+        params: {uri: nullable_uri, version: nil, diagnostics: [
+          {range: {start: {line: 0, character: 0}, end: {line: 0, character: 1}}, message: "m", severity: nil, code: nil, data: nil}
+        ]}).await
 
       wait_until { client.errors.length == initial_errors + 2 }
       refute client.diagnostics.key?("not a URI")
       refute client.diagnostics.key?(invalid_version_uri)
       assert_equal [], client.diagnostics[legal_uri]
-      assert_equal [], client.diagnostics[nullable_uri]
+      assert_equal [%w[range message data]], client.diagnostics[nullable_uri].map(&:keys)
       assert client.running?
       assert probe(client).is_a?(Array)
     end

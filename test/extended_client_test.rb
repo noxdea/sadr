@@ -91,7 +91,7 @@ class ExtendedClientTest < Minitest::Test
       "textDocument/linkedEditingRange" => {"ranges" => [WIRE_RANGE, WIRE_RANGE]},
       "textDocument/foldingRange" => [{"startLine" => 5, "endLine" => 2}],
       "textDocument/selectionRange" => [],
-      "textDocument/documentLink" => [{"range" => WIRE_RANGE, "target" => nil}],
+      "textDocument/documentLink" => [{"range" => WIRE_RANGE, "target" => 5}],
       "textDocument/rangeFormatting" => [{"range" => {}, "newText" => "x"}]
     }
     server = Sadr::Testing::FakeServer.new(responses: invalid)
@@ -112,6 +112,43 @@ class ExtendedClientTest < Minitest::Test
     requests.each { |request| assert_raises(Sadr::Error) { request.call.await } }
     assert client.running?
     assert_equal({"ok" => true}, client.request("still-running", ok: true).await)
+  ensure
+    client&.stop
+  end
+
+  def test_null_properties_count_as_absent
+    command = {"title" => "Run", "command" => "run", "arguments" => [nil, {"a" => nil}]}
+    edit = {"changes" => nil, "documentChanges" => [{"textDocument" => {"uri" => URI, "version" => nil}, "edits" => []}]}
+    server = Sadr::Testing::FakeServer.new(responses: {
+      "initialize" => {"capabilities" => {"textDocumentSync" => 1, "positionEncoding" => nil}},
+      "textDocument/hover" => {"contents" => "text", "range" => nil},
+      "textDocument/codeAction" => [{"title" => "Fix", "command" => nil, "diagnostics" => nil, "edit" => edit, "data" => {"b" => nil}}, command.merge("tooltip" => nil)],
+      "textDocument/documentLink" => [{"range" => WIRE_RANGE, "target" => nil, "data" => nil}],
+      "textDocument/signatureHelp" => {"signatures" => [{"label" => "f(a)", "parameters" => nil}], "activeSignature" => nil, "activeParameter" => nil},
+      "textDocument/selectionRange" => [{"range" => WIRE_RANGE, "parent" => nil}]
+    })
+    client = Sadr::Testing::FakeClient.new(server: server)
+    client.start
+
+    assert_equal "utf-16", client.position_encoding
+    assert_equal({"contents" => "text"}, client.hover(URI, POSITION).await)
+    kept = {"title" => "Fix", "edit" => edit.slice("documentChanges"), "data" => {"b" => nil}}
+    assert_equal [kept, command], client.code_action(URI, RANGE, {diagnostics: []}).await
+    assert_equal [{"range" => WIRE_RANGE, "data" => nil}], client.document_link(URI).await
+    assert_equal({"signatures" => [{"label" => "f(a)"}], "activeParameter" => nil}, client.signature_help(URI, POSITION).await)
+    assert_equal WIRE_RANGE, client.selection_range(URI, [POSITION]).await.first["range"]
+  ensure
+    client&.stop
+  end
+
+  def test_deeply_nested_invalid_response_does_not_stop_the_client
+    deep = {"contents" => 5}
+    1000.times.reduce(deep) { |hash, _| hash["x"] = {} }
+    client = Sadr::Testing::FakeClient.new(server: Sadr::Testing::FakeServer.new(responses: {"textDocument/hover" => deep, "ok" => true}))
+    client.start
+
+    assert_raises(Sadr::Error) { client.hover(URI, POSITION).await(timeout: 5) }
+    assert_equal true, client.request("ok").await(timeout: 5)
   ensure
     client&.stop
   end

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Treat a `null` property in a response or in diagnostics as absent. Servers that write `"command": null` or `"severity": null` lost the whole response.
+
 ## 0.2.1 - 2026-12-24
 
 - Add declaration, on-type formatting, and inlay hint resolution requests
