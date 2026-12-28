@@ -25,7 +25,8 @@ module Sadr
       @stderr_lines = []
       initialized = false
       begin
-        @stdin, @stdout, @stderr, @process = Open3.popen3(env, *command, **options)
+        # Ruby hands a single string to a shell, but not a pair of the path and the name.
+        @stdin, @stdout, @stderr, @process = Open3.popen3(env, [command.first, command.first], *command.drop(1), **options)
         @pid = @process.pid
         on_spawn&.call(self)
         @close_lock.synchronize do

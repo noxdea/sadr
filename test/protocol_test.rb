@@ -149,4 +149,8 @@ class ProtocolTest < Minitest::Test
     assert_equal [0, 8, 1, 0, 0, 0, 9, 1, 0, 0], Sadr::Protocol.semantic_delta(data, edits)
     assert_equal 6, edits.first["start"]
   end
+
+  def test_command_without_arguments_is_no_shell_command
+    assert_raises(SystemCallError) { Sadr::Transport.new(["#{RbConfig.ruby} -v"]) { nil } }
+  end
 end

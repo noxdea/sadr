@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Start a language server whose command has no arguments without a shell. A path with a space failed, and shell syntax ran
+
 ## 0.2.2 - 2026-12-28
 
 - Add requests for edits before saving, for document colors and their presentations, and for resolving workspace symbols
