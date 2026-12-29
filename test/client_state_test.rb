@@ -8,7 +8,7 @@ class ClientStateTest < Minitest::Test
   AREA = Sadr::Range_.new(start: POINT, end: Sadr::Position.new(line: 0, character: 1))
   WIRE_AREA = {start: {line: 0, character: 0}, end: {line: 0, character: 1}}.freeze
   LEGEND = {"tokenTypes" => ["a"], "tokenModifiers" => []}.freeze
-  LONG = "x" * 3000
+  LONG = "a#{"x" * 3000}"
 
   def setup = @clients = []
   def teardown = @clients.each(&:stop)
