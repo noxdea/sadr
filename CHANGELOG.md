@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Start a language server whose command has no arguments without a shell. A path with a space failed, and shell syntax ran
+- Raise `Sadr::Error` for a server value that lacks a property or for a semantic token edit that is no object. `KeyError` and `NoMethodError` reached the caller, and the client kept asking for the same delta
 
 ## 0.2.2 - 2026-12-28
 

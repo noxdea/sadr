@@ -23,6 +23,7 @@ class DocumentSyncTest < Minitest::Test
     assert_equal "a\u2028b\u2029\nX", edit("a\u2028b\u2029\nc", [1, 0], [1, 1])
     assert_equal "a\r\nb\rX\nd", edit("a\r\nb\rc\nd", [2, 0], [2, 1])
     assert_equal "aX\r\nb", edit("a\r\nb", [0, 9], [0, 9])
+    assert_equal "a\nbX\nc", edit("a\nb\nc", [1, 9], [1, 9])
   end
 
   def test_ranges_count_utf16_units_and_clamp_past_the_end

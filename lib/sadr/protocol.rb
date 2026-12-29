@@ -87,9 +87,8 @@ module Sadr
       raise Error, "invalid semantic token delta" unless data.is_a?(Array) && edits.is_a?(Array)
 
       edits.each do |edit|
-        valid = edit.is_a?(Hash) && uint?(fetch(edit, "start")) && uint?(fetch(edit, "deleteCount"))
-        inserted = fetch(edit, "data", [])
-        raise Error, "invalid semantic token delta" unless valid && inserted.is_a?(Array)
+        valid = edit.is_a?(Hash) && uint?(fetch(edit, "start")) && uint?(fetch(edit, "deleteCount")) && fetch(edit, "data", []).is_a?(Array)
+        raise Error, "invalid semantic token delta" unless valid
       end
       edits = edits.sort_by { |edit| fetch(edit, "start") }
       previous_end = 0
@@ -147,8 +146,6 @@ module Sadr
         document_changes.each { |change| validate_document_change(change) }
       end
       value
-    rescue KeyError
-      raise Error, "invalid workspace edit"
     end
 
     def semantic_tokens(data, legend: nil)
@@ -247,8 +244,6 @@ module Sadr
         return Range_.new(start: first, end: last) if (position_tuple(first) <=> position_tuple(last)) <= 0
       end
       raise Error, "invalid LSP range"
-    rescue KeyError
-      raise Error, "invalid LSP range"
     end
 
     def position_hash(value)
@@ -299,8 +294,6 @@ module Sadr
       end
       options = fetch(change, "options", nil)
       raise Error, "invalid workspace resource options" if options && !options.is_a?(Hash)
-    rescue KeyError
-      raise Error, "invalid workspace document change"
     end
 
     def validate_uri(value)
@@ -341,7 +334,7 @@ module Sadr
       return hash[symbol] if hash.key?(symbol)
       return default unless default == :__missing__
 
-      raise KeyError, "key not found: #{key}"
+      raise Error, "missing LSP property #{key}"
     end
 
     private_class_method :end_offset, :scan_semantic, :validate_text_edits, :validate_document_change, :validate_uri, :percent_encode, :percent_decode,
