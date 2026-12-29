@@ -220,6 +220,8 @@ class ClientStateTest < Minitest::Test
       assert_raises(Sadr::Error) { ask.call(broken) }
       assert_equal [1, ["full", nil]], ask.call(full)
     end
+    receive(client, "workspace/semanticTokens/refresh", nil)
+    assert_equal [1, ["full", nil]], ask.call(full)
     client.open(document(version: 3))
     assert_error("unexpected semantic token delta") { ask.call({"edits" => []}, version: 3) }
 
@@ -253,7 +255,7 @@ class ClientStateTest < Minitest::Test
     client = client(root: "/work/app")
     assert_equal [{"uri" => Sadr::Protocol.uri("/work/app"), "name" => "app"}], receive(client, "workspace/workspaceFolders", nil)["result"]
     %w[window/workDoneProgress/create workspace/inlayHint/refresh].each { |method| assert_equal [true, nil], receive(client, method).then { |reply| [reply.key?("result"), reply["result"]] } }
-    assert_equal(-32603, receive(client, "workspace/configuration", {"items" => 1}).dig("error", "code"))
+    [1, {}].each { |items| assert_equal(-32603, receive(client, "workspace/configuration", {"items" => items}).dig("error", "code")) }
     assert_equal({"code" => -32601, "message" => "unsupported client request other"}, receive(client, "other")["error"])
 
     failing, answered, late = Array.new(3) { Sadr::Future.new(nil) }
@@ -271,9 +273,11 @@ class ClientStateTest < Minitest::Test
     client.on("broken") { raise LONG }
     errors = client.errors.length
     201.times { receive(client, "broken") }
-    assert_equal [0, 200], [errors - 1, client.errors.length]
+    assert_equal [2, 200], [errors, client.errors.length]
     assert_equal "RuntimeError: #{LONG}"[0, 2048], client.errors.last.message
 
+    client.notify("bare", nil)
+    assert_equal %w[jsonrpc method], client.server.messages.last.keys
     client.errors.clear
     client.stop
     late.fulfill(1)
@@ -289,6 +293,7 @@ class ClientStateTest < Minitest::Test
     [nil, 1, {}, {"watchers" => 1}, *[1, [], {}, watcher.call(1), watcher.call("a" * 8193), watcher.call("a\0"), watcher.call("a", kind: "1"), watcher.call("a", kind: -1),
       watcher.call([]), watcher.call({"baseUri" => URI}), watcher.call({"baseUri" => URI, "pattern" => 1}), watcher.call({"baseUri" => 1, "pattern" => "a"})].map { |value| {"watchers" => [value]} },
       {"watchers" => [watcher.call("a")] * 10_001}, {"watchers" => [watcher.call("a")] * 9_999 + [watcher.call("{a,b}")]}].each { |options| refute watch.call(options), options.inspect[0, 80] }
+    assert_equal ["Sadr::Error: invalid capability registration"], client.errors.map(&:message).uniq
 
     folder = {"uri" => Sadr::Protocol.uri("/shared"), "name" => "shared"}
     assert watch.call({"watchers" => [watcher.call("/other/*.rb"), watcher.call({"baseUri" => folder, "pattern" => "*.yml"})]})
@@ -343,23 +348,79 @@ class ClientStateTest < Minitest::Test
   end
 
   def test_a_server_that_keeps_failing_is_restarted_three_times_with_growing_pauses
-    starts = []
-    server = Sadr::Testing::FakeServer.new
-    server.define_singleton_method(:dispatch) do |message|
-      if message["method"] == "initialize"
-        starts << Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        raise Sadr::Error, "cannot start" if starts.length > 1
-      end
-      super(message)
+    starts = 0
+    client = restarting_client do |message, _client|
+      raise Sadr::Error, "cannot start" if message["method"] == "initialize" && (starts += 1) > 1
     end
-    client = Sadr::Testing::FakeClient.new(server: server, restart: true)
-    @clients << client
-    client.start
-    client.send(:receive, nil, Sadr::Error.new("closed"))
-    wait_until(timeout: 10) { starts.length == 4 && client.errors.length == 4 }
+    crash(client)
+    wait_until { client.errors.length == 4 }
     sleep(0.05)
-    assert_equal [4, :failed], [starts.length, client.state]
-    starts.each_cons(2).with_index(1) { |(first, last), attempt| assert_operator last - first, :>=, 0.2 * attempt - 0.01 }
+    assert_equal [4, :failed], [starts, client.state]
+    [0.2, 0.4, 0.6].zip(@pauses) { |expected, pause| assert_in_delta expected, pause }
     assert_equal ["Sadr::Error: closed", *["Sadr::Error: cannot start"] * 3], client.errors.map(&:message)
   end
+
+  def test_a_server_that_keeps_crashing_is_restarted_three_times_after_it_was_stable
+    starts = 0
+    client = restarting_client { |message, _client| starts += 1 if message["method"] == "initialize" }
+    client.instance_variable_set(:@restarts, 2)
+    client.instance_variable_set(:@running_since, Process.clock_gettime(Process::CLOCK_MONOTONIC) - 181)
+    1.upto(4) do |crashes|
+      crash(client)
+      wait_until { client.running? } if crashes < 4
+    end
+    sleep(0.05)
+    assert_equal [4, :failed], [starts, client.state]
+  end
+
+  def test_a_new_server_starts_without_the_state_of_the_last_one
+    answer = {"resultId" => "1", "data" => [0, 0, 1, 0, 0]}
+    capabilities = {"textDocumentSync" => 1, "semanticTokensProvider" => {"legend" => LEGEND, "full" => {"delta" => true}}}
+    client = restarting_client(capabilities, responses: {"textDocument/semanticTokens/full" => answer})
+    use = lambda do
+      client.semantic_tokens(URI, version: 0)
+      assert_equal "textDocument/semanticTokens/full", sent(client).last
+      assert_empty client.registrations
+      receive(client, "client/registerCapability", {"registrations" => [{"id" => "a", "method" => "x"}]})
+      assert_equal 1, client.registrations.length
+    end
+    client.open(document)
+    use.call
+    crash(client)
+    wait_until { client.running? }
+    use.call
+  end
+
+  def test_a_client_restarts_its_server_only_if_asked
+    assert_equal :stopped, Sadr::Testing::FakeClient.new.state
+    [client(), restarting_client(restart: false)].each do |client|
+      pauses = []
+      client.define_singleton_method(:sleep) { |seconds| pauses << seconds }
+      crash(client)
+      sleep(0.05)
+      assert_equal [:failed, []], [client.state, pauses]
+    end
+    client = client()
+    client.stop
+    assert_equal %w[shutdown exit], sent(client).last(2)
+  end
+
+  private
+
+  # A client that restarts its server at once, and keeps the pauses that it would have made.
+  def restarting_client(capabilities = Sadr::Testing::FakeServer::DEFAULT_CAPABILITIES, responses: {}, restart: true)
+    server = Sadr::Testing::FakeServer.new(capabilities: capabilities, responses: responses)
+    client = Sadr::Testing::FakeClient.new(server: server, restart: restart)
+    server.define_singleton_method(:dispatch) do |message|
+      yield message, client if block_given?
+      super(message)
+    end
+    pauses = @pauses = []
+    client.define_singleton_method(:sleep) { |seconds| pauses << seconds }
+    @clients << client
+    client.start
+    client
+  end
+
+  def crash(client) = client.send(:receive, nil, Sadr::Error.new("closed"))
 end

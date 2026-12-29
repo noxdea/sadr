@@ -65,7 +65,7 @@ class ResponseTest < Minitest::Test
     check(
       valid: [{"signatures" => []}, help.call({"activeParameter" => 0}, activeSignature: 0, activeParameter: 1), help.call({"activeParameter" => nil}, activeParameter: nil),
         parameters.call("x", [2, 3], [2, 2])],
-      invalid: [[], {}, {"signatures" => 1}, help.call(activeSignature: -1), help.call(activeSignature: "0"), help.call(activeParameter: -1),
+      invalid: [[], {}, {"signatures" => 1}, {"signatures" => {}}, help.call(activeSignature: -1), help.call(activeSignature: "0"), help.call(activeParameter: -1),
         help.call({"label" => 1}), help.call({"activeParameter" => "0"}), help.call({"parameters" => 1}),
         *NOT_OBJECTS.flat_map { |value| [{"signatures" => [value]}, help.call({"parameters" => [value]})] },
         *[1, [1], [1, 2, 3], [3, 2], [-1, 2], ["a", "b"]].map { |label| parameters.call(label) }]
@@ -144,7 +144,7 @@ class ResponseTest < Minitest::Test
     range = self.class.method(:range)
     check(
       valid: [{"ranges" => []}, {"ranges" => [range.call(4, 5), range.call(1, 2), range.call(2, 4)], "wordPattern" => "a+"}],
-      invalid: [[], {}, {"ranges" => 1}, {"ranges" => [1]}, {"ranges" => [range.call(3, 5), range.call(1, 4)]}, {"ranges" => [], "wordPattern" => 1}]
+      invalid: [[], {}, {"ranges" => 1}, {"ranges" => {}}, {"ranges" => [1]}, {"ranges" => [range.call(3, 5), range.call(1, 4)]}, {"ranges" => [], "wordPattern" => 1}]
     ) { |client| client.linked_editing_range(URI, POSITION) }
     line = {"startLine" => 1, "endLine" => 1}
     check(

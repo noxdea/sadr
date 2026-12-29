@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "tmpdir"
 require_relative "test_helper"
 
 class LimitsTest < Minitest::Test
@@ -55,6 +56,13 @@ class LimitsTest < Minitest::Test
       "invalid JSON-RPC error" => [1, [], "x", {}, {"code" => 1}, {"message" => "m"}, {"code" => "1", "message" => "m"}].map { |error| answer.merge("error" => error) },
       "invalid JSON-RPC id" => [call.merge("id" => nil), call.merge("id" => 1.5), answer.merge("id" => true, "result" => 1)]
     }.each { |message, cases| cases.each { |value| assert_error(message) { Sadr::Transport.validate_message(value) } } }
+
+    reason = assert_raises(JSON::ParserError) { JSON.parse("{") }.message
+    error = assert_raises(Sadr::Error) { Sadr::Transport.read_message(StringIO.new("Content-Length: 1\r\n\r\n{")) }
+    assert_equal "invalid LSP JSON: #{reason}", error.message
+    reason = assert_raises(JSON::GeneratorError) { JSON.generate([Float::NAN]) }.message
+    error = assert_raises(Sadr::Error) { Sadr::Testing::FakeServer.new.transport {}.write(call.merge("params" => [Float::NAN])) }
+    assert_equal "invalid LSP JSON: #{reason}", error.message
   end
 
   def test_a_transport_runs_in_a_directory_and_ends_a_server_that_does_not_stop
@@ -83,6 +91,43 @@ class LimitsTest < Minitest::Test
     assert_error("language server write failed") { transport.write(jsonrpc: "2.0", method: "small") }
   ensure
     transport&.close
+  end
+
+  def test_a_transport_reports_what_a_server_writes_wrongly
+    {"Content-Length: x\r\n\r\n" => "missing or invalid Content-Length", "" => "language server closed stdout"}.each do |output, message|
+      received = Queue.new
+      transport = Sadr::Transport.new([RbConfig.ruby, "-e", "STDOUT.write(ARGV[0])", output]) { |value, error| received << [value, error.message] }
+      assert_equal [nil, message], received.pop
+    ensure
+      transport&.close
+    end
+  end
+
+  def test_a_request_that_does_not_fit_into_a_full_pipe_leaves_the_connection_open
+    skip "a pipe cannot be written without blocking" if Gem.win_platform?
+    transport = Sadr::Transport.new([RbConfig.ruby, "-e", "sleep"]) { |_message, _error| }
+    message = {jsonrpc: "2.0", method: "x" * 400}
+    assert 1_000.times.find { !transport.try_write(message) }
+    writer = Thread.new { transport.write(message) }
+    writer.report_on_exception = false
+    assert_nil writer.join(0.05)
+  ensure
+    Process.kill("KILL", transport.pid) if transport
+    writer&.join rescue nil
+    transport&.close
+  end
+
+  def test_a_server_that_ignores_the_end_of_its_input_can_leave_on_a_signal
+    skip "there is no TERM signal" if Gem.win_platform?
+    Dir.mktmpdir do |directory|
+      script = 'trap("TERM") { File.binwrite("left", ""); exit! }; STDERR.puts("ready"); sleep'
+      transport = Sadr::Transport.new([RbConfig.ruby, "-e", script], cwd: directory) { |_message, _error| }
+      wait_until { transport.stderr_lines.any? }
+      transport.close
+      assert File.exist?(File.join(directory, "left"))
+    ensure
+      transport&.close
+    end
   end
 
   def test_transport_arguments
